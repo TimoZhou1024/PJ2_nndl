@@ -4,7 +4,7 @@ VGG
 import numpy as np
 from torch import nn
 
-from codes_for_pj.utils.nn import init_weights_
+from utils.nn import init_weights_
 
 # ## Models implementation
 def get_number_of_parameters(model):
@@ -78,52 +78,52 @@ class VGG_A(nn.Module):
 
 
 class VGG_A_Light(nn.Module):
-    def __init__(self, inp_ch=3, num_classes=10):
+    def __init__(self, inp_ch=3, num_classes=10, activation='relu', dropout=0.5):
         super().__init__()
+        activation_layer = self._make_activation(activation)
 
         self.stage1 = nn.Sequential(
-            nn.Conv2d(in_channels=inp_ch, out_channels=16, kernel_size=3, padding=1),
-            nn.ReLU(),
+            nn.Conv2d(in_channels=inp_ch, out_channels=32, kernel_size=3, padding=1),
+            activation_layer(),
             nn.MaxPool2d(kernel_size=2, stride=2))
 
         self.stage2 = nn.Sequential(
-            nn.Conv2d(in_channels=16, out_channels=32, kernel_size=3, padding=1),
-            nn.ReLU(),
-            nn.MaxPool2d(kernel_size=2, stride=2))
-        '''
-        self.stage3 = nn.Sequential(
             nn.Conv2d(in_channels=32, out_channels=64, kernel_size=3, padding=1),
-            nn.Conv2d(in_channels=64, out_channels=64, kernel_size=3, padding=1),
-            nn.ReLU(),
+            activation_layer(),
             nn.MaxPool2d(kernel_size=2, stride=2))
 
-        self.stage4 = nn.Sequential(
+        self.stage3 = nn.Sequential(
             nn.Conv2d(in_channels=64, out_channels=128, kernel_size=3, padding=1),
-            nn.Conv2d(in_channels=128, out_channels=128, kernel_size=3, padding=1),
-            nn.ReLU(),
+            activation_layer(),
             nn.MaxPool2d(kernel_size=2, stride=2))
 
-        self.stage5 = nn.Sequential(
-            nn.Conv2d(in_channels=512, out_channels=512, kernel_size=3, padding=1),
-            nn.Conv2d(in_channels=512, out_channels=512, kernel_size=3, padding=1),
-            nn.ReLU(),
-            nn.MaxPool2d(kernel_size=2, stride=2))
-        '''
         self.classifier = nn.Sequential(
-            nn.Linear(32 * 8 * 8, 128),
-            nn.ReLU(),
+            nn.Linear(128 * 4 * 4, 256),
+            activation_layer(),
+            nn.Dropout(dropout),
+            nn.Linear(256, 128),
+            activation_layer(),
+            nn.Dropout(dropout),
             nn.Linear(128, 128),
-            nn.ReLU(),
+            activation_layer(),
             nn.Linear(128, num_classes))
 
     def forward(self, x):
         x = self.stage1(x)
         x = self.stage2(x)
-        # x = self.stage3(x)
-        # x = self.stage4(x)
-        # x = self.stage5(x)
-        x = self.classifier(x.view(-1, 32 * 8 * 8))
+        x = self.stage3(x)
+        x = self.classifier(x.view(-1, 128 * 4 * 4))
         return x
+
+    @staticmethod
+    def _make_activation(name):
+        if name == 'relu':
+            return nn.ReLU
+        if name == 'leaky_relu':
+            return lambda: nn.LeakyReLU(negative_slope=0.1)
+        if name == 'elu':
+            return nn.ELU
+        raise ValueError(f'Unsupported activation: {name}')
 
 
 class VGG_A_Dropout(nn.Module):
