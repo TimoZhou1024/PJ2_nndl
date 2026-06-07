@@ -17,7 +17,7 @@ from models.vgg import VGG_A_Light, get_number_of_parameters
 from data.loaders import get_cifar_loader
 
 # ## Constants (parameters) initialization
-num_workers = 4
+num_workers = 0
 batch_size = 128
 
 # add our package dir to path
@@ -34,8 +34,8 @@ device = torch.device('cuda:0' if torch.cuda.is_available() else 'cpu')
 # make sure that dataloader works
 # as expected by observing one
 # sample from it.
-train_loader = get_cifar_loader(train=True, pin_memory=device.type == 'cuda')
-val_loader = get_cifar_loader(train=False, pin_memory=device.type == 'cuda')
+train_loader = get_cifar_loader(train=True, num_workers=num_workers, pin_memory=device.type == 'cuda')
+val_loader = get_cifar_loader(train=False, num_workers=num_workers, pin_memory=device.type == 'cuda')
 for X,y in train_loader:
     ## --------------------
     # Add code as needed
