@@ -86,6 +86,16 @@ def build_optimizer(name, model, lr, weight_decay):
     raise ValueError(f'Unsupported optimizer: {name}')
 
 
+def build_criterion(name, label_smoothing):
+    if name == 'cross_entropy':
+        return nn.CrossEntropyLoss()
+    if name == 'label_smoothing':
+        return nn.CrossEntropyLoss(label_smoothing=label_smoothing)
+    if name == 'multi_margin':
+        return nn.MultiMarginLoss()
+    raise ValueError(f'Unsupported loss function: {name}')
+
+
 def get_last_linear_weight(model):
     for module in reversed(list(model.modules())):
         if isinstance(module, nn.Linear):
@@ -226,7 +236,7 @@ def run(args):
         width_mult=args.width_mult,
     )
     optimizer = build_optimizer(args.optimizer, model, args.lr, args.weight_decay)
-    criterion = nn.CrossEntropyLoss()
+    criterion = build_criterion(args.loss, args.label_smoothing)
 
     print(f'device={device}')
     if device.type == 'cuda':
@@ -256,6 +266,8 @@ def run(args):
         'dropout': args.dropout,
         'width_mult': args.width_mult,
         'optimizer': args.optimizer,
+        'loss': args.loss,
+        'label_smoothing': args.label_smoothing,
         'lr': args.lr,
         'weight_decay': args.weight_decay,
         'epochs': args.epochs,
@@ -286,6 +298,8 @@ def parse_args():
     parser.add_argument('--dropout', type=float, default=0.5)
     parser.add_argument('--width-mult', type=float, default=1.0)
     parser.add_argument('--activation', choices=['relu', 'leaky_relu', 'elu'], default='relu')
+    parser.add_argument('--loss', choices=['cross_entropy', 'label_smoothing', 'multi_margin'], default='cross_entropy')
+    parser.add_argument('--label-smoothing', type=float, default=0.1)
     parser.add_argument('--optimizer', choices=['sgd', 'sgd_momentum', 'adam', 'adamw'], default='adam')
     parser.add_argument('--num-workers', type=int, default=num_workers)
     parser.add_argument('--n-items', type=int, default=-1)
