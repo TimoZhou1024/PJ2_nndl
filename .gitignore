@@ -1,0 +1,13 @@
+.venv/
+.uv-cache/
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+
+datasets/
+reports/experiments/
+reports/models/
+*.pt
+*.pth
+
+.DS_Store
