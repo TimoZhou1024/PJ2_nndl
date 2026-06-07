@@ -78,30 +78,34 @@ class VGG_A(nn.Module):
 
 
 class VGG_A_Light(nn.Module):
-    def __init__(self, inp_ch=3, num_classes=10, activation='relu', dropout=0.5):
+    def __init__(self, inp_ch=3, num_classes=10, activation='relu', dropout=0.5, width_mult=1.0):
         super().__init__()
         activation_layer = self._make_activation(activation)
+        stage1_channels = self._scale_channels(32, width_mult)
+        stage2_channels = self._scale_channels(64, width_mult)
+        stage3_channels = self._scale_channels(128, width_mult)
+        classifier_channels = self._scale_channels(256, width_mult)
 
         self.stage1 = nn.Sequential(
-            nn.Conv2d(in_channels=inp_ch, out_channels=32, kernel_size=3, padding=1),
+            nn.Conv2d(in_channels=inp_ch, out_channels=stage1_channels, kernel_size=3, padding=1),
             activation_layer(),
             nn.MaxPool2d(kernel_size=2, stride=2))
 
         self.stage2 = nn.Sequential(
-            nn.Conv2d(in_channels=32, out_channels=64, kernel_size=3, padding=1),
+            nn.Conv2d(in_channels=stage1_channels, out_channels=stage2_channels, kernel_size=3, padding=1),
             activation_layer(),
             nn.MaxPool2d(kernel_size=2, stride=2))
 
         self.stage3 = nn.Sequential(
-            nn.Conv2d(in_channels=64, out_channels=128, kernel_size=3, padding=1),
+            nn.Conv2d(in_channels=stage2_channels, out_channels=stage3_channels, kernel_size=3, padding=1),
             activation_layer(),
             nn.MaxPool2d(kernel_size=2, stride=2))
 
         self.classifier = nn.Sequential(
-            nn.Linear(128 * 4 * 4, 256),
+            nn.Linear(stage3_channels * 4 * 4, classifier_channels),
             activation_layer(),
             nn.Dropout(dropout),
-            nn.Linear(256, 128),
+            nn.Linear(classifier_channels, 128),
             activation_layer(),
             nn.Dropout(dropout),
             nn.Linear(128, 128),
@@ -112,8 +116,12 @@ class VGG_A_Light(nn.Module):
         x = self.stage1(x)
         x = self.stage2(x)
         x = self.stage3(x)
-        x = self.classifier(x.view(-1, 128 * 4 * 4))
+        x = self.classifier(x.view(x.size(0), -1))
         return x
+
+    @staticmethod
+    def _scale_channels(base_channels, width_mult):
+        return max(1, int(round(base_channels * width_mult)))
 
     @staticmethod
     def _make_activation(name):

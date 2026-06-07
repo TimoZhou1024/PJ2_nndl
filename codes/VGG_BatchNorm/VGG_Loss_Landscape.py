@@ -220,7 +220,11 @@ def run(args):
     best_model_path = output_dir / 'weights' / 'best_vgg_a_light.pt'
 
     set_random_seeds(seed_value=args.seed, device=device)
-    model = VGG_A_Light(activation=args.activation, dropout=args.dropout)
+    model = VGG_A_Light(
+        activation=args.activation,
+        dropout=args.dropout,
+        width_mult=args.width_mult,
+    )
     optimizer = build_optimizer(args.optimizer, model, args.lr, args.weight_decay)
     criterion = nn.CrossEntropyLoss()
 
@@ -250,6 +254,7 @@ def run(args):
         'model': 'VGG_A_Light',
         'activation': args.activation,
         'dropout': args.dropout,
+        'width_mult': args.width_mult,
         'optimizer': args.optimizer,
         'lr': args.lr,
         'weight_decay': args.weight_decay,
@@ -279,6 +284,7 @@ def parse_args():
     parser.add_argument('--lr', type=float, default=1e-3)
     parser.add_argument('--weight-decay', type=float, default=0.0)
     parser.add_argument('--dropout', type=float, default=0.5)
+    parser.add_argument('--width-mult', type=float, default=1.0)
     parser.add_argument('--activation', choices=['relu', 'leaky_relu', 'elu'], default='relu')
     parser.add_argument('--optimizer', choices=['sgd', 'sgd_momentum', 'adam', 'adamw'], default='adam')
     parser.add_argument('--num-workers', type=int, default=num_workers)
