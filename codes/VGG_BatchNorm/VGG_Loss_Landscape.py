@@ -1,5 +1,6 @@
 import argparse
 import json
+import math
 import os
 import random
 import time
@@ -15,6 +16,11 @@ from tqdm import tqdm as tqdm
 
 from models.vgg import VGG_A_Light, get_number_of_parameters
 from data.loaders import get_cifar_loader
+
+CIFAR10_CLASSES = [
+    'airplane', 'automobile', 'bird', 'cat', 'deer',
+    'dog', 'frog', 'horse', 'ship', 'truck',
+]
 
 # ## Constants (parameters) initialization
 num_workers = 0
@@ -101,6 +107,129 @@ def get_last_linear_weight(model):
         if isinstance(module, nn.Linear):
             return module.weight
     raise ValueError('Model does not contain a Linear layer.')
+
+
+def get_first_conv_weight(model):
+    for module in model.modules():
+        if isinstance(module, nn.Conv2d):
+            return module.weight
+    raise ValueError('Model does not contain a Conv2d layer.')
+
+
+def denormalize_cifar(images):
+    return (images * 0.5 + 0.5).clamp(0, 1)
+
+
+def plot_first_layer_filters(model, output_path, max_filters=32):
+    weights = get_first_conv_weight(model).detach().cpu()
+    filters = weights[:max_filters]
+    filters = filters - filters.amin(dim=(1, 2, 3), keepdim=True)
+    filters = filters / (filters.amax(dim=(1, 2, 3), keepdim=True) + 1e-8)
+    cols = int(math.ceil(math.sqrt(len(filters))))
+    rows = int(math.ceil(len(filters) / cols))
+
+    plt.figure(figsize=(cols * 1.5, rows * 1.5))
+    for index, conv_filter in enumerate(filters):
+        plt.subplot(rows, cols, index + 1)
+        plt.imshow(conv_filter.permute(1, 2, 0).numpy())
+        plt.axis('off')
+    plt.tight_layout()
+    plt.savefig(output_path)
+    plt.close()
+
+
+def compute_confusion_matrix(model, data_loader, device, num_classes=10):
+    confusion = np.zeros((num_classes, num_classes), dtype=np.int64)
+    model.eval()
+    with torch.no_grad():
+        for x, y in data_loader:
+            x = x.to(device, non_blocking=True)
+            prediction = model(x).argmax(dim=1).cpu().numpy()
+            target = y.numpy()
+            for true_label, pred_label in zip(target, prediction):
+                confusion[true_label, pred_label] += 1
+    return confusion
+
+
+def plot_confusion_matrix(confusion, output_path):
+    plt.figure(figsize=(8, 7))
+    plt.imshow(confusion, interpolation='nearest', cmap='Blues')
+    plt.colorbar()
+    ticks = np.arange(len(CIFAR10_CLASSES))
+    plt.xticks(ticks, CIFAR10_CLASSES, rotation=45, ha='right')
+    plt.yticks(ticks, CIFAR10_CLASSES)
+    plt.xlabel('Predicted label')
+    plt.ylabel('True label')
+    plt.tight_layout()
+    plt.savefig(output_path)
+    plt.close()
+
+
+def plot_prediction_examples(model, data_loader, device, output_path, max_samples=16):
+    model.eval()
+    images, labels = next(iter(data_loader))
+    images = images[:max_samples]
+    labels = labels[:max_samples]
+    with torch.no_grad():
+        predictions = model(images.to(device)).argmax(dim=1).cpu()
+
+    display_images = denormalize_cifar(images).permute(0, 2, 3, 1).numpy()
+    cols = int(math.ceil(math.sqrt(len(display_images))))
+    rows = int(math.ceil(len(display_images) / cols))
+
+    plt.figure(figsize=(cols * 2.0, rows * 2.2))
+    for index, image in enumerate(display_images):
+        plt.subplot(rows, cols, index + 1)
+        plt.imshow(image)
+        true_name = CIFAR10_CLASSES[int(labels[index])]
+        pred_name = CIFAR10_CLASSES[int(predictions[index])]
+        color = 'green' if labels[index] == predictions[index] else 'red'
+        plt.title(f'T:{true_name}\nP:{pred_name}', color=color, fontsize=8)
+        plt.axis('off')
+    plt.tight_layout()
+    plt.savefig(output_path)
+    plt.close()
+
+
+def summarize_confusions(confusion, top_k=5):
+    off_diagonal = confusion.copy()
+    np.fill_diagonal(off_diagonal, 0)
+    pairs = []
+    for _ in range(top_k):
+        true_label, pred_label = np.unravel_index(off_diagonal.argmax(), off_diagonal.shape)
+        count = int(off_diagonal[true_label, pred_label])
+        if count == 0:
+            break
+        pairs.append({
+            'true': CIFAR10_CLASSES[true_label],
+            'predicted': CIFAR10_CLASSES[pred_label],
+            'count': count,
+        })
+        off_diagonal[true_label, pred_label] = 0
+    return pairs
+
+
+def create_network_insights(model, data_loader, device, output_dir, max_samples=16):
+    output_dir.mkdir(parents=True, exist_ok=True)
+    filter_path = output_dir / 'first_layer_filters.png'
+    confusion_path = output_dir / 'confusion_matrix.png'
+    examples_path = output_dir / 'prediction_examples.png'
+
+    plot_first_layer_filters(model, filter_path)
+    confusion = compute_confusion_matrix(model, data_loader, device, num_classes=len(CIFAR10_CLASSES))
+    plot_confusion_matrix(confusion, confusion_path)
+    plot_prediction_examples(model, data_loader, device, examples_path, max_samples=max_samples)
+
+    insight_summary = {
+        'filter_visualization': str(filter_path),
+        'confusion_matrix': str(confusion_path),
+        'prediction_examples': str(examples_path),
+        'accuracy_from_confusion': float(np.trace(confusion) / confusion.sum()),
+        'top_confusions': summarize_confusions(confusion),
+    }
+    with open(output_dir / 'insights_summary.json', 'w', encoding='utf-8') as file:
+        json.dump(insight_summary, file, indent=2)
+    return insight_summary
 
 
 # We use this function to complete the entire
@@ -235,6 +364,25 @@ def run(args):
         dropout=args.dropout,
         width_mult=args.width_mult,
     )
+
+    if args.weights_path is not None:
+        weights_path = Path(args.weights_path)
+    else:
+        weights_path = best_model_path
+
+    if args.inspect_only:
+        model.load_state_dict(torch.load(weights_path, map_location=device))
+        model.to(device)
+        insight_summary = create_network_insights(
+            model,
+            val_loader,
+            device,
+            output_dir,
+            max_samples=args.insight_samples,
+        )
+        print(json.dumps(insight_summary, indent=2))
+        return
+
     optimizer = build_optimizer(args.optimizer, model, args.lr, args.weight_decay)
     criterion = build_criterion(args.loss, args.label_smoothing)
 
@@ -255,6 +403,18 @@ def run(args):
         output_dir=output_dir,
     )
     elapsed_seconds = time.time() - start_time
+
+    insight_summary = None
+    if args.plot_insights:
+        model.load_state_dict(torch.load(best_model_path, map_location=device))
+        model.to(device)
+        insight_summary = create_network_insights(
+            model,
+            val_loader,
+            device,
+            output_dir,
+            max_samples=args.insight_samples,
+        )
 
     output_dir.mkdir(parents=True, exist_ok=True)
     np.savetxt(output_dir / 'loss.txt', np.asarray(result['losses_list'], dtype=object), fmt='%s')
@@ -282,6 +442,8 @@ def run(args):
         'elapsed_seconds': elapsed_seconds,
         'weights_path': str(best_model_path),
     }
+    if insight_summary is not None:
+        summary['insights'] = insight_summary
     with open(output_dir / 'summary.json', 'w', encoding='utf-8') as file:
         json.dump(summary, file, indent=2)
 
@@ -305,6 +467,10 @@ def parse_args():
     parser.add_argument('--n-items', type=int, default=-1)
     parser.add_argument('--seed', type=int, default=2020)
     parser.add_argument('--download', action='store_true')
+    parser.add_argument('--plot-insights', action='store_true')
+    parser.add_argument('--inspect-only', action='store_true')
+    parser.add_argument('--weights-path', default=None)
+    parser.add_argument('--insight-samples', type=int, default=16)
     return parser.parse_args()
 
 
