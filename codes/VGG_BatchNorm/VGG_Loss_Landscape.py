@@ -366,11 +366,52 @@ def plot_loss_landscape(envelopes, output_path):
     plt.close()
 
 
+def load_loss_runs(loss_files):
+    if not loss_files:
+        raise ValueError('No loss files were provided.')
+    return [np.loadtxt(loss_file) for loss_file in loss_files]
+
+
+def plot_loss_landscape_from_files(standard_loss_files, bn_loss_files, output_path):
+    standard_runs = load_loss_runs(standard_loss_files)
+    bn_runs = load_loss_runs(bn_loss_files)
+    envelopes = {
+        'VGG-A': get_loss_envelope(standard_runs),
+        'VGG-A + BN': get_loss_envelope(bn_runs),
+    }
+    plot_loss_landscape(envelopes, output_path)
+    summary = {
+        'output_path': str(output_path),
+        'standard_loss_files': [str(loss_file) for loss_file in standard_loss_files],
+        'bn_loss_files': [str(loss_file) for loss_file in bn_loss_files],
+        'standard_mean_envelope_width': float(np.mean(envelopes['VGG-A'][1] - envelopes['VGG-A'][0])),
+        'bn_mean_envelope_width': float(np.mean(envelopes['VGG-A + BN'][1] - envelopes['VGG-A + BN'][0])),
+    }
+    with open(output_path.with_suffix('.json'), 'w', encoding='utf-8') as file:
+        json.dump(summary, file, indent=2)
+    return summary
+
+
 def run(args):
     # Train your model
     # feel free to modify
     output_dir = Path(args.output_dir) / args.run_name
     best_model_path = output_dir / 'weights' / f'best_{args.model}.pt'
+
+    if args.plot_landscape_only:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        if args.landscape_output is not None:
+            landscape_output = Path(args.landscape_output)
+        else:
+            landscape_output = output_dir / 'loss_landscape.png'
+        landscape_output.parent.mkdir(parents=True, exist_ok=True)
+        summary = plot_loss_landscape_from_files(
+            [Path(loss_file) for loss_file in args.standard_loss_files],
+            [Path(loss_file) for loss_file in args.bn_loss_files],
+            landscape_output,
+        )
+        print(json.dumps(summary, indent=2))
+        return
 
     set_random_seeds(seed_value=args.seed, device=device)
     model = build_model(args)
@@ -482,6 +523,10 @@ def parse_args():
     parser.add_argument('--inspect-only', action='store_true')
     parser.add_argument('--weights-path', default=None)
     parser.add_argument('--insight-samples', type=int, default=16)
+    parser.add_argument('--plot-landscape-only', action='store_true')
+    parser.add_argument('--standard-loss-files', nargs='*', default=[])
+    parser.add_argument('--bn-loss-files', nargs='*', default=[])
+    parser.add_argument('--landscape-output', default=None)
     return parser.parse_args()
 
 
