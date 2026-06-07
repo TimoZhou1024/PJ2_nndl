@@ -14,7 +14,7 @@ import numpy as np
 import torch
 from tqdm import tqdm as tqdm
 
-from models.vgg import VGG_A_Light, get_number_of_parameters
+from models.vgg import VGG_A, VGG_A_Light, VGG_BatchNorm, get_number_of_parameters
 from data.loaders import get_cifar_loader
 
 CIFAR10_CLASSES = [
@@ -100,6 +100,20 @@ def build_criterion(name, label_smoothing):
     if name == 'multi_margin':
         return nn.MultiMarginLoss()
     raise ValueError(f'Unsupported loss function: {name}')
+
+
+def build_model(args):
+    if args.model == 'vgg_a_light':
+        return VGG_A_Light(
+            activation=args.activation,
+            dropout=args.dropout,
+            width_mult=args.width_mult,
+        )
+    if args.model == 'vgg_a':
+        return VGG_A()
+    if args.model == 'vgg_batchnorm':
+        return VGG_BatchNorm()
+    raise ValueError(f'Unsupported model: {args.model}')
 
 
 def get_last_linear_weight(model):
@@ -356,14 +370,10 @@ def run(args):
     # Train your model
     # feel free to modify
     output_dir = Path(args.output_dir) / args.run_name
-    best_model_path = output_dir / 'weights' / 'best_vgg_a_light.pt'
+    best_model_path = output_dir / 'weights' / f'best_{args.model}.pt'
 
     set_random_seeds(seed_value=args.seed, device=device)
-    model = VGG_A_Light(
-        activation=args.activation,
-        dropout=args.dropout,
-        width_mult=args.width_mult,
-    )
+    model = build_model(args)
 
     if args.weights_path is not None:
         weights_path = Path(args.weights_path)
@@ -421,7 +431,7 @@ def run(args):
     np.savetxt(output_dir / 'grads.txt', np.asarray(result['grads'], dtype=object), fmt='%s')
     summary = {
         'run_name': args.run_name,
-        'model': 'VGG_A_Light',
+        'model': args.model,
         'activation': args.activation,
         'dropout': args.dropout,
         'width_mult': args.width_mult,
@@ -451,6 +461,7 @@ def run(args):
 def parse_args():
     parser = argparse.ArgumentParser(description='Train VGG_A_Light baseline on CIFAR-10.')
     parser.add_argument('--run-name', default='vgg_a_light_baseline')
+    parser.add_argument('--model', choices=['vgg_a_light', 'vgg_a', 'vgg_batchnorm'], default='vgg_a_light')
     parser.add_argument('--data-root', default='datasets/cifar10')
     parser.add_argument('--output-dir', default='reports/experiments/task1')
     parser.add_argument('--batch-size', type=int, default=batch_size)
