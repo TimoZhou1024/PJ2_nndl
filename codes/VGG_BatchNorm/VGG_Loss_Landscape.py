@@ -392,6 +392,70 @@ def plot_loss_landscape_from_files(standard_loss_files, bn_loss_files, output_pa
     return summary
 
 
+def load_grad_runs(grad_files):
+    if not grad_files:
+        raise ValueError('No gradient files were provided.')
+    return [np.loadtxt(grad_file) for grad_file in grad_files]
+
+
+def get_gradient_change_runs(grad_runs):
+    change_runs = []
+    for grad_run in grad_runs:
+        flat_grad = np.asarray(grad_run, dtype=float).reshape(-1)
+        change_runs.append(np.abs(np.diff(flat_grad)))
+    return change_runs
+
+
+def plot_gradient_envelope(standard_grad_files, bn_grad_files, output_dir):
+    output_dir.mkdir(parents=True, exist_ok=True)
+    standard_grad_runs = load_grad_runs(standard_grad_files)
+    bn_grad_runs = load_grad_runs(bn_grad_files)
+
+    standard_grad_envelope = get_loss_envelope(standard_grad_runs)
+    bn_grad_envelope = get_loss_envelope(bn_grad_runs)
+    plot_loss_landscape(
+        {
+            'VGG-A gradient': standard_grad_envelope,
+            'VGG-A + BN gradient': bn_grad_envelope,
+        },
+        output_dir / 'gradient_envelope.png',
+    )
+
+    standard_change_runs = get_gradient_change_runs(standard_grad_runs)
+    bn_change_runs = get_gradient_change_runs(bn_grad_runs)
+    standard_change_envelope = get_loss_envelope(standard_change_runs)
+    bn_change_envelope = get_loss_envelope(bn_change_runs)
+    plot_loss_landscape(
+        {
+            'VGG-A gradient change': standard_change_envelope,
+            'VGG-A + BN gradient change': bn_change_envelope,
+        },
+        output_dir / 'gradient_change_envelope.png',
+    )
+
+    standard_grad_width = standard_grad_envelope[1] - standard_grad_envelope[0]
+    bn_grad_width = bn_grad_envelope[1] - bn_grad_envelope[0]
+    standard_change_width = standard_change_envelope[1] - standard_change_envelope[0]
+    bn_change_width = bn_change_envelope[1] - bn_change_envelope[0]
+    summary = {
+        'gradient_envelope': str(output_dir / 'gradient_envelope.png'),
+        'gradient_change_envelope': str(output_dir / 'gradient_change_envelope.png'),
+        'standard_gradient_mean_envelope_width': float(np.mean(standard_grad_width)),
+        'bn_gradient_mean_envelope_width': float(np.mean(bn_grad_width)),
+        'standard_gradient_max_envelope_width': float(np.max(standard_grad_width)),
+        'bn_gradient_max_envelope_width': float(np.max(bn_grad_width)),
+        'standard_gradient_change_mean_envelope_width': float(np.mean(standard_change_width)),
+        'bn_gradient_change_mean_envelope_width': float(np.mean(bn_change_width)),
+        'standard_gradient_change_max_envelope_width': float(np.max(standard_change_width)),
+        'bn_gradient_change_max_envelope_width': float(np.max(bn_change_width)),
+        'standard_grad_files': [str(grad_file) for grad_file in standard_grad_files],
+        'bn_grad_files': [str(grad_file) for grad_file in bn_grad_files],
+    }
+    with open(output_dir / 'gradient_analysis.json', 'w', encoding='utf-8') as file:
+        json.dump(summary, file, indent=2)
+    return summary
+
+
 def run(args):
     # Train your model
     # feel free to modify
@@ -409,6 +473,16 @@ def run(args):
             [Path(loss_file) for loss_file in args.standard_loss_files],
             [Path(loss_file) for loss_file in args.bn_loss_files],
             landscape_output,
+        )
+        print(json.dumps(summary, indent=2))
+        return
+
+    if args.plot_gradient_analysis_only:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        summary = plot_gradient_envelope(
+            [Path(grad_file) for grad_file in args.standard_grad_files],
+            [Path(grad_file) for grad_file in args.bn_grad_files],
+            output_dir,
         )
         print(json.dumps(summary, indent=2))
         return
@@ -527,6 +601,9 @@ def parse_args():
     parser.add_argument('--standard-loss-files', nargs='*', default=[])
     parser.add_argument('--bn-loss-files', nargs='*', default=[])
     parser.add_argument('--landscape-output', default=None)
+    parser.add_argument('--plot-gradient-analysis-only', action='store_true')
+    parser.add_argument('--standard-grad-files', nargs='*', default=[])
+    parser.add_argument('--bn-grad-files', nargs='*', default=[])
     return parser.parse_args()
 
 
