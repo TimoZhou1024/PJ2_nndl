@@ -123,6 +123,34 @@ def get_last_linear_weight(model):
     raise ValueError('Model does not contain a Linear layer.')
 
 
+def get_classifier_gradient_weight(model):
+    if hasattr(model, 'classifier') and len(model.classifier) > 4 and isinstance(model.classifier[4], nn.Linear):
+        return model.classifier[4].weight
+    return get_last_linear_weight(model)
+
+
+def get_full_gradient_norm(model):
+    squared_norm = 0.0
+    for parameter in model.parameters():
+        if parameter.grad is not None:
+            squared_norm += parameter.grad.detach().pow(2).sum().item()
+    return float(np.sqrt(squared_norm))
+
+
+def get_full_gradient_vector(model):
+    gradients = []
+    for parameter in model.parameters():
+        if parameter.grad is not None:
+            gradients.append(parameter.grad.detach().flatten().cpu())
+    if not gradients:
+        return torch.empty(0)
+    return torch.cat(gradients)
+
+
+def get_parameter_vector(model):
+    return torch.cat([parameter.detach().flatten().cpu() for parameter in model.parameters()])
+
+
 def get_first_conv_weight(model):
     for module in model.modules():
         if isinstance(module, nn.Conv2d):
@@ -253,7 +281,8 @@ def create_network_insights(model, data_loader, device, output_dir, max_samples=
 # after drawing a training round and save the curve
 # to observe the training
 def train(model, optimizer, criterion, train_loader, val_loader, scheduler=None,
-          epochs_n=100, best_model_path=None, output_dir=None):
+          epochs_n=100, best_model_path=None, output_dir=None,
+          record_full_gradient_metrics=False):
     model.to(device)
     learning_curve = [np.nan] * epochs_n
     train_accuracy_curve = [np.nan] * epochs_n
@@ -264,6 +293,11 @@ def train(model, optimizer, criterion, train_loader, val_loader, scheduler=None,
     batches_n = len(train_loader)
     losses_list = []
     grads = []
+    gradient_vector_differences = []
+    gradient_cosine_similarities = []
+    gradient_difference_over_distances = []
+    previous_gradient_vector = None
+    previous_parameter_vector = None
     for epoch in tqdm(range(epochs_n), unit='epoch'):
         if scheduler is not None:
             scheduler.step()
@@ -271,6 +305,9 @@ def train(model, optimizer, criterion, train_loader, val_loader, scheduler=None,
 
         loss_list = []  # use this to record the loss value of each step
         grad = []  # use this to record the loss gradient of each step
+        grad_vector_diff = []
+        grad_cosine_similarity = []
+        grad_diff_over_distance = []
         learning_curve[epoch] = 0  # maintain this to plot the training curve
 
         for data in train_loader:
@@ -294,11 +331,34 @@ def train(model, optimizer, criterion, train_loader, val_loader, scheduler=None,
 
 
             loss.backward()
-            grad.append(get_last_linear_weight(model).grad.detach().norm().item())
+            grad.append(get_classifier_gradient_weight(model).grad.detach().norm().item())
+            if record_full_gradient_metrics:
+                current_gradient_vector = get_full_gradient_vector(model)
+                current_parameter_vector = get_parameter_vector(model)
+                if previous_gradient_vector is not None:
+                    gradient_difference = (current_gradient_vector - previous_gradient_vector).norm().item()
+                    cosine_similarity = torch.nn.functional.cosine_similarity(
+                        current_gradient_vector.unsqueeze(0),
+                        previous_gradient_vector.unsqueeze(0),
+                    ).item()
+                    parameter_distance = (current_parameter_vector - previous_parameter_vector).norm().item()
+                    grad_vector_diff.append(gradient_difference)
+                    grad_cosine_similarity.append(cosine_similarity)
+                    grad_diff_over_distance.append(gradient_difference / (parameter_distance + 1e-12))
+                else:
+                    grad_vector_diff.append(0.0)
+                    grad_cosine_similarity.append(1.0)
+                    grad_diff_over_distance.append(0.0)
+                previous_gradient_vector = current_gradient_vector
+                previous_parameter_vector = current_parameter_vector
             optimizer.step()
 
         losses_list.append(loss_list)
         grads.append(grad)
+        if record_full_gradient_metrics:
+            gradient_vector_differences.append(grad_vector_diff)
+            gradient_cosine_similarities.append(grad_cosine_similarity)
+            gradient_difference_over_distances.append(grad_diff_over_distance)
 
         learning_curve[epoch] /= batches_n
 
@@ -331,6 +391,9 @@ def train(model, optimizer, criterion, train_loader, val_loader, scheduler=None,
         'val_accuracy_curve': val_accuracy_curve,
         'losses_list': losses_list,
         'grads': grads,
+        'gradient_vector_differences': gradient_vector_differences,
+        'gradient_cosine_similarities': gradient_cosine_similarities,
+        'gradient_difference_over_distances': gradient_difference_over_distances,
         'max_val_accuracy': max_val_accuracy,
         'max_val_accuracy_epoch': max_val_accuracy_epoch,
     }
@@ -351,7 +414,7 @@ def get_loss_envelope(loss_runs):
 
 # Use this function to plot the final loss landscape,
 # fill the area between the two curves can use plt.fill_between()
-def plot_loss_landscape(envelopes, output_path):
+def plot_loss_landscape(envelopes, output_path, ylabel='Cross-entropy loss'):
     plt.figure(figsize=(10, 6))
     for label, (min_curve, max_curve) in envelopes.items():
         steps = np.arange(len(min_curve))
@@ -359,7 +422,7 @@ def plot_loss_landscape(envelopes, output_path):
         plt.plot(steps, max_curve, label=f'{label} max loss')
         plt.fill_between(steps, min_curve, max_curve, alpha=0.2)
     plt.xlabel('Training step')
-    plt.ylabel('Cross-entropy loss')
+    plt.ylabel(ylabel)
     plt.legend()
     plt.tight_layout()
     plt.savefig(output_path)
@@ -419,6 +482,7 @@ def plot_gradient_envelope(standard_grad_files, bn_grad_files, output_dir):
             'VGG-A + BN gradient': bn_grad_envelope,
         },
         output_dir / 'gradient_envelope.png',
+        ylabel='Full-network gradient L2 norm',
     )
 
     standard_change_runs = get_gradient_change_runs(standard_grad_runs)
@@ -431,6 +495,7 @@ def plot_gradient_envelope(standard_grad_files, bn_grad_files, output_dir):
             'VGG-A + BN gradient change': bn_change_envelope,
         },
         output_dir / 'gradient_change_envelope.png',
+        ylabel='Adjacent gradient-norm change',
     )
 
     standard_grad_width = standard_grad_envelope[1] - standard_grad_envelope[0]
@@ -452,6 +517,60 @@ def plot_gradient_envelope(standard_grad_files, bn_grad_files, output_dir):
         'bn_grad_files': [str(grad_file) for grad_file in bn_grad_files],
     }
     with open(output_dir / 'gradient_analysis.json', 'w', encoding='utf-8') as file:
+        json.dump(summary, file, indent=2)
+    return summary
+
+
+def plot_gradient_vector_metric(metric_name, standard_metric_files, bn_metric_files, output_dir):
+    output_dir.mkdir(parents=True, exist_ok=True)
+    standard_runs = load_grad_runs(standard_metric_files)
+    bn_runs = load_grad_runs(bn_metric_files)
+    standard_envelope = get_loss_envelope(standard_runs)
+    bn_envelope = get_loss_envelope(bn_runs)
+    output_path = output_dir / f'{metric_name}_envelope.png'
+    plot_loss_landscape(
+        {
+            f'VGG-A {metric_name}': standard_envelope,
+            f'VGG-A + BN {metric_name}': bn_envelope,
+        },
+        output_path,
+        ylabel=metric_name.replace('_', ' '),
+    )
+    standard_width = standard_envelope[1] - standard_envelope[0]
+    bn_width = bn_envelope[1] - bn_envelope[0]
+    return {
+        f'{metric_name}_envelope': str(output_path),
+        f'standard_{metric_name}_mean_envelope_width': float(np.mean(standard_width)),
+        f'bn_{metric_name}_mean_envelope_width': float(np.mean(bn_width)),
+        f'standard_{metric_name}_max_envelope_width': float(np.max(standard_width)),
+        f'bn_{metric_name}_max_envelope_width': float(np.max(bn_width)),
+        f'standard_{metric_name}_files': [str(metric_file) for metric_file in standard_metric_files],
+        f'bn_{metric_name}_files': [str(metric_file) for metric_file in bn_metric_files],
+    }
+
+
+def plot_full_gradient_vector_analysis(args, output_dir):
+    output_dir.mkdir(parents=True, exist_ok=True)
+    summary = {}
+    summary.update(plot_gradient_vector_metric(
+        'gradient_vector_difference',
+        [Path(metric_file) for metric_file in args.standard_gradient_vector_difference_files],
+        [Path(metric_file) for metric_file in args.bn_gradient_vector_difference_files],
+        output_dir,
+    ))
+    summary.update(plot_gradient_vector_metric(
+        'gradient_difference_over_distance',
+        [Path(metric_file) for metric_file in args.standard_gradient_difference_over_distance_files],
+        [Path(metric_file) for metric_file in args.bn_gradient_difference_over_distance_files],
+        output_dir,
+    ))
+    summary.update(plot_gradient_vector_metric(
+        'gradient_cosine_similarity',
+        [Path(metric_file) for metric_file in args.standard_gradient_cosine_files],
+        [Path(metric_file) for metric_file in args.bn_gradient_cosine_files],
+        output_dir,
+    ))
+    with open(output_dir / 'full_gradient_vector_analysis.json', 'w', encoding='utf-8') as file:
         json.dump(summary, file, indent=2)
     return summary
 
@@ -484,6 +603,12 @@ def run(args):
             [Path(grad_file) for grad_file in args.bn_grad_files],
             output_dir,
         )
+        print(json.dumps(summary, indent=2))
+        return
+
+    if args.plot_full_gradient_vector_analysis_only:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        summary = plot_full_gradient_vector_analysis(args, output_dir)
         print(json.dumps(summary, indent=2))
         return
 
@@ -526,6 +651,7 @@ def run(args):
         epochs_n=args.epochs,
         best_model_path=best_model_path,
         output_dir=output_dir,
+        record_full_gradient_metrics=args.record_full_gradient_metrics,
     )
     elapsed_seconds = time.time() - start_time
 
@@ -544,6 +670,10 @@ def run(args):
     output_dir.mkdir(parents=True, exist_ok=True)
     np.savetxt(output_dir / 'loss.txt', np.asarray(result['losses_list'], dtype=object), fmt='%s')
     np.savetxt(output_dir / 'grads.txt', np.asarray(result['grads'], dtype=object), fmt='%s')
+    if args.record_full_gradient_metrics:
+        np.savetxt(output_dir / 'gradient_vector_differences.txt', np.asarray(result['gradient_vector_differences'], dtype=object), fmt='%s')
+        np.savetxt(output_dir / 'gradient_cosine_similarities.txt', np.asarray(result['gradient_cosine_similarities'], dtype=object), fmt='%s')
+        np.savetxt(output_dir / 'gradient_difference_over_distances.txt', np.asarray(result['gradient_difference_over_distances'], dtype=object), fmt='%s')
     summary = {
         'run_name': args.run_name,
         'model': args.model,
@@ -566,6 +696,8 @@ def run(args):
         'best_test_error': 1.0 - result['max_val_accuracy'],
         'elapsed_seconds': elapsed_seconds,
         'weights_path': str(best_model_path),
+        'gradient_recording': 'classifier[4].weight.grad norm with fallback to last Linear layer',
+        'full_gradient_metrics_recorded': args.record_full_gradient_metrics,
     }
     if insight_summary is not None:
         summary['insights'] = insight_summary
@@ -604,6 +736,14 @@ def parse_args():
     parser.add_argument('--plot-gradient-analysis-only', action='store_true')
     parser.add_argument('--standard-grad-files', nargs='*', default=[])
     parser.add_argument('--bn-grad-files', nargs='*', default=[])
+    parser.add_argument('--plot-full-gradient-vector-analysis-only', action='store_true')
+    parser.add_argument('--record-full-gradient-metrics', action='store_true')
+    parser.add_argument('--standard-gradient-vector-difference-files', nargs='*', default=[])
+    parser.add_argument('--bn-gradient-vector-difference-files', nargs='*', default=[])
+    parser.add_argument('--standard-gradient-difference-over-distance-files', nargs='*', default=[])
+    parser.add_argument('--bn-gradient-difference-over-distance-files', nargs='*', default=[])
+    parser.add_argument('--standard-gradient-cosine-files', nargs='*', default=[])
+    parser.add_argument('--bn-gradient-cosine-files', nargs='*', default=[])
     return parser.parse_args()
 
 
